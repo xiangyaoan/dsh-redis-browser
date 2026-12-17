@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: |
+          for f in index.js credentials.js redis.js client.js; do node --check "$f"; done
+      - name: Install
+        run: npm install --no-save --ignore-scripts ioredis@^5.4.1
+      - name: Guard tests
+        run: |
+          node --input-type=module -e "
+            const m = await import('./index.js');
+            const cases = [
+              ['GET', true], ['get', true], ['HGETALL', true], ['SCAN', true], ['TTL', true],
+              ['LRANGE', true], ['DBSIZE', true], ['XLEN', true],
+              ['SET', false], ['DEL', false], ['FLUSHALL', false], ['INCR', false],
+              ['EVAL', false], ['GETSET', false], ['SETBIT', false], ['XADD', false],
+            ];
+            let bad = 0;
+            for (const [cmd, expected] of cases) {
+              if (m.isReadOnlyCommand(cmd) !== expected) { bad++; console.error('mismatch', cmd); }
+            }
+            if (bad) { console.error(bad + ' case(s) failed'); process.exit(1); }
+            console.log('isReadOnlyCommand: ' + cases.length + ' cases pass');
+          "

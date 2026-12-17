@@ -8,7 +8,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@dsh-local/redis-browser',
+  id: '@xiangyaoan/dsh-redis-browser',
   factory(require) {
     const React = require('react')
     const h = React.createElement
