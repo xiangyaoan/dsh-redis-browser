@@ -1,6 +1,6 @@
 {
   "name": "@xiangyaoan/dsh-redis-browser",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "license": "MIT",
   "description": "Left-sidebar Redis browser for DeepSeek Harness: save any number of named Redis connections, browse logical databases and keys, view and edit strings, hashes, lists, sets, sorted sets and streams, manage TTL and delete keys; registers redis_connections, redis_scan, redis_get and redis_command model tools.",
