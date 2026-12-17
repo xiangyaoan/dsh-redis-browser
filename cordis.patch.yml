@@ -1,0 +1,3 @@
+- insert:
+    - id: redis-browser
+      name: '@dsh-local/redis-browser'

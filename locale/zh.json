@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Redis 浏览器",
+    "description": "从左侧栏打开 Redis 浏览器：可保存多套命名连接（host、端口、用户名、密码、逻辑库），从连接列表选一套进入；连接后切换逻辑库、按模式扫描键、查看并修改 string / hash / list / set / zset / stream 数据，设置 TTL、删除或新建 Key。每套连接可勾选「允许 AI 工具使用此连接」，agent 通过 redis_connections、redis_scan、redis_get、redis_command 查看并修改数据。连接信息保存在本机浏览器和 DSH 目录。",
+    "detail": "docs/DETAIL.md"
+  }
+}

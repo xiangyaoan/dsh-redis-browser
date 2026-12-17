@@ -1,0 +1,36 @@
+{
+  "name": "@dsh-local/redis-browser",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Left-sidebar Redis browser for DeepSeek Harness: save any number of named Redis connections, browse logical databases and keys, view and edit strings, hashes, lists, sets, sorted sets and streams, manage TTL and delete keys; registers redis_connections, redis_scan, redis_get and redis_command model tools.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "redis.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "dependencies": {
+    "ioredis": "^5.4.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

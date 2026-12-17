@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Redis browser",
+    "description": "Opens a Redis browser from the left sidebar: save any number of named connections (host, port, username, password, logical database) and pick one from the list; switch logical databases, scan keys by pattern, view and edit string, hash, list, set, sorted set and stream data, manage TTL, delete or create keys. Each connection can be ticked to let the agent use it through redis_connections, redis_scan, redis_get and redis_command tools that read and modify data. Connection settings are kept in this browser and under the local DSH directory.",
+    "detail": "docs/DETAIL.md"
+  }
+}
