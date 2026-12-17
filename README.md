@@ -9,14 +9,16 @@ shared with it.
 
 ## Install
 
-1. Unzip the archive; the folder `redis-browser` is the package.
+1. `git clone https://github.com/xiangyaoan/dsh-redis-browser.git` (or the Gitee
+   mirror `https://gitee.com/xiangyaoan/dsh-redis-browser.git`); the folder is
+   the package.
 2. In DeepSeek Harness open **Plugins**, choose **Add plugin**, and pick that folder.
 3. Refresh the page; **Redis 浏览器** appears in the left sidebar.
 
 The package declares one dependency (`ioredis`) and ships a `pnpm-lock.yaml`;
-installing the folder lets the plugin manager run `pnpm install`. Built and
-verified on DeepSeek Harness 0.3.0-rc.2 (Host `webServer`/`tools` services and
-Client `slots` service).
+installing the folder lets the plugin manager run `pnpm install`. It requires
+DeepSeek Harness `^0.3.0-rc.3` (`engines.dsh`) and the Harness credential
+store.
 
 ## Usage
 
@@ -51,7 +53,7 @@ Mutations take effect immediately on the connected Redis. Strings are saved with
 | `redis_connections` | Lists shared connections: id, alias, host, port, username, db and last database (never the password). |
 | `redis_scan` | `SCAN` with pattern / cursor / count / type and returns keys with their types and the next cursor. |
 | `redis_get` | Reads one key: type, TTL ms, size and bounded value per type. |
-| `redis_command` | Runs one Redis command with arguments on the connection (SET, HSET, DEL, EXPIRE, etc.) and returns the reply. |
+| `redis_command` | Runs one Redis command with arguments on the connection and returns the reply. By default the connection is read-only and only read commands (GET, HGETALL, LRANGE, SCAN, TTL, …) run; SET, HSET, DEL, EXPIRE and other data-changing commands are refused until the connection is marked **允许 AI 工具写入此连接** in the page. |
 
 Each connection has its own **允许 AI 工具使用此连接** tick. Every page request
 carries the ticked connections as a catalog; the Host mirrors it to one
@@ -65,8 +67,21 @@ agent asks the user which connection to use instead of guessing.
 
 `redis_command` refuses commands that manage the connection or server itself
 (SUBSCRIBE/PSUBSCRIBE, MONITOR, SELECT, CONFIG, MULTI/EXEC, SHUTDOWN, CLUSTER,
-ACL and similar). Data-changing commands are allowed and immediate, including
-DEL, FLUSHDB/FLUSHALL and SCRIPT/EVAL; the Redis ACL is the real boundary.
+ACL and similar). On a read-only connection it runs a closed set of read
+commands and refuses everything else, so a command it does not know fails
+closed. Once the connection is marked writable, data-changing commands are
+allowed and immediate, including DEL, FLUSHDB/FLUSHALL and SCRIPT/EVAL; the
+Redis ACL is the real boundary.
+
+## Secrets
+
+Connection passwords are not written to `connections.json` or the browser's
+local storage. Each shared connection's password is kept as a DSH credential
+record (`ctx.credentials`, keyed `dsh-redis-browser/<connection-id>`) in the
+Harness credential store; the catalog file holds only host, port, user and
+database. A catalog an earlier version left with plaintext passwords is
+migrated into the store on first load. The page keeps the password in memory
+for the current visit only.
 
 ## Limitations
 
@@ -83,5 +98,6 @@ DEL, FLUSHDB/FLUSHALL and SCRIPT/EVAL; the Redis ACL is the real boundary.
 - The shared catalog is replaced by the latest page request, so two open pages
   that share different connections overwrite each other's list until the
   surviving page sends another request.
-- Passwords are stored in plain text in the page's local storage and, for each
-  shared connection, in the Host `connections.json` described above.
+- The Harness credential store is a file under `$DSH_HOME` readable by your OS
+  user; an agent tool process running as that user can read it. That is the
+  same boundary every DSH credential has.

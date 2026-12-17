@@ -44,6 +44,8 @@ window.__ModuleLoader__.load({
       formNote: 'Connection settings, including the password in plain text, are kept in this browser\'s local storage on this machine.',
       formShare: 'Let AI tools use this connection',
       formShareNote: 'Saving also keeps a copy of this connection for the agent\'s Redis tools, so they can read and change this data source. Clearing the box removes that copy when you visit this page again.',
+      formWritable: 'Allow AI tools to write to this connection',
+      formWritableNote: 'Off by default: redis_command only runs read commands. Turn on to let the agent run SET, HSET, DEL, EXPIRE and other data-changing commands, which take effect immediately.',
       formMissingHost: 'Enter a host.',
       formInvalidPort: 'Enter a port between 1 and 65535.',
       formMissingDb: 'Enter a non-negative integer for the default DB.',
@@ -132,6 +134,8 @@ window.__ModuleLoader__.load({
       formNote: '连接信息（含明文密码）保存在本机浏览器的本地存储中。',
       formShare: '允许 AI 工具使用此连接',
       formShareNote: '勾选后，本机会另存一份该连接给 agent 的 Redis 工具，让它可以读取和修改这个数据源；取消勾选后，下次打开页面时会删除这份副本。',
+      formWritable: '允许 AI 工具写入此连接',
+      formWritableNote: '默认关闭：redis_command 只能执行读取类命令。开启后 agent 可以执行 SET、HSET、DEL、EXPIRE 等会修改数据的命令，会立即生效。',
       formMissingHost: '请填写主机。',
       formInvalidPort: '请填写 1 到 65535 之间的端口。',
       formMissingDb: '默认库编号必须是非负整数。',
@@ -374,7 +378,7 @@ html[data-platform='darwin'] .dbx-head { padding-top: calc(28px + var(--dsh-fram
     }
 
     function newDraft() {
-      return { id: null, ...defaultProfile(), name: '', share: true }
+      return { id: null, ...defaultProfile(), name: '', share: true, writable: false }
     }
 
     /** Read one stored connection into a complete profile. */
@@ -385,6 +389,7 @@ html[data-platform='darwin'] .dbx-head { padding-top: calc(28px + var(--dsh-fram
         id: typeof value.id === 'string' && value.id !== '' ? value.id : newId(),
         name: textField(value.name),
         share: value.share !== false,
+        writable: value.writable === true,
         host: textField(value.host) || base.host,
         port: textField(value.port) || base.port,
         username: textField(value.username),
@@ -432,6 +437,7 @@ html[data-platform='darwin'] .dbx-head { padding-top: calc(28px + var(--dsh-fram
           password: String(profile.password ?? ''),
           db,
           database: String(profile.lastDatabase === '' ? db : profile.lastDatabase),
+          writable: profile.writable === true,
         })
       }
       return entries
@@ -568,6 +574,15 @@ html[data-platform='darwin'] .dbx-head { padding-top: calc(28px + var(--dsh-fram
             }),
             h('span', null, t('formShare'))),
           h('p', { className: 'dbx-note' }, t('formShareNote')),
+          h('label', { className: 'dbx-check' },
+            h('input', {
+              type: 'checkbox',
+              checked: draft.writable === true,
+              disabled: busy || draft.share === false,
+              onChange: (event) => { onChange('writable', event.target.checked) },
+            }),
+            h('span', null, t('formWritable'))),
+          h('p', { className: 'dbx-note' }, t('formWritableNote')),
           h('p', { className: 'dbx-note' }, t('formNote')),
           testResult === null
             ? null
@@ -841,7 +856,13 @@ html[data-platform='darwin'] .dbx-head { padding-top: calc(28px + var(--dsh-fram
 
       React.useEffect(() => {
         try {
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
+          // Passwords stay in memory and in the Host's credential store; the
+          // browser's local storage keeps only the non-secret profile fields.
+          const persisted = {
+            ...saved,
+            connections: saved.connections.map((profile) => ({ ...profile, password: '' })),
+          }
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted))
         } catch {
           // A full or blocked local storage must not break the page.
         }
@@ -895,6 +916,7 @@ html[data-platform='darwin'] .dbx-head { padding-top: calc(28px + var(--dsh-fram
         if (!Number.isInteger(db) || db < 0) return { error: t('formMissingDb') }
         return {
           connection: {
+            id: typeof profile.id === 'string' ? profile.id : '',
             host, port,
             username: String(profile.username ?? '').trim(),
             password: String(profile.password ?? ''),

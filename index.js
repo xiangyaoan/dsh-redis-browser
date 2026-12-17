@@ -14,6 +14,7 @@ import path from 'node:path'
 import {
   withClient, serverInfo, listDatabases, scanKeys, readKey, createKey, toJsonValue, keyText,
 } from './redis.js'
+import { readPassword, syncPasswords, withPasswords } from './credentials.js'
 
 /** Path the page posts its one JSON operation to. */
 const ROUTE_PATH = '/dsh-plugin-redis-browser/api'
@@ -37,8 +38,15 @@ const BLOCKED_COMMANDS = new Set([
 /** Signature of the last catalog written, so an unchanged set is not rewritten. */
 let catalogSignature = null
 
-/** The endpoint requires the page's authenticated Peer; the tools need the registry. */
-export const inject = ['webServer', 'tools']
+/**
+ * The endpoint requires the page's authenticated Peer; the tools need the
+ * registry. `credentials` is a hard dependency: without a store there is
+ * nowhere to keep passwords, and this plugin must not run in that mode.
+ */
+export const inject = ['webServer', 'tools', 'credentials']
+
+/** The credential store, set in `apply` from the injected service. */
+let credentialStore
 
 function requireText(value, field) {
   if (typeof value !== 'string' || value.trim().length === 0) throw new Error(`${field} is required`)
@@ -84,10 +92,32 @@ function normalizeCatalogEntry(input) {
     const nameText = typeof source.name === 'string' ? source.name.trim() : ''
     const name = nameText !== '' ? nameText.slice(0, 100) : `Redis ${config.host}:${config.port}`
     const database = typeof source.database === 'string' ? source.database : String(config.db)
-    return { ...config, id, name, database }
+    // Writing through redis_command is opt-in per connection.
+    const writable = source.writable === true
+    return { ...config, id, name, database, writable }
   } catch {
     return null
   }
+}
+
+/**
+ * Whether one Redis command may change data. Read commands are a closed set;
+ * anything not listed is treated as a write so a new server command fails
+ * closed rather than open.
+ */
+export function isReadOnlyCommand(name) {
+  return new Set([
+    'get', 'mget', 'strlen', 'getrange', 'exists', 'type', 'keys', 'scan', 'dbsize', 'ttl', 'pttl', 'expiretime', 'pexpiretime',
+    'hget', 'hmget', 'hgetall', 'hkeys', 'hvals', 'hlen', 'hexists', 'hstrlen', 'hscan', 'hrandfield',
+    'lindex', 'lrange', 'llen', 'lpos',
+    'scard', 'sismember', 'smembers', 'srandmember', 'sscan', 'smismember',
+    'zcard', 'zscore', 'zcount', 'zrange', 'zrevrange', 'zrangebyscore', 'zrevrangebyscore', 'zrangebylex', 'zrevrangebylex',
+    'zrank', 'zrevrank', 'zscan', 'zmscore', 'zrandmember',
+    'xlen', 'xrange', 'xrevrange', 'xread', 'xinfo', 'xpending',
+    'bitcount', 'bitpos', 'getbit',
+    'pfcount',
+    'info', 'ping', 'echo', 'time', 'lastsave', 'object', 'memory',
+  ]).has(String(name).toLowerCase())
 }
 
 /**
@@ -110,7 +140,12 @@ function normalizeCatalog(input) {
  * @param {Array<object>} entries
  */
 function syncCatalog(entries) {
-  const json = JSON.stringify(entries)
+  // Without a credential store there is nowhere to put passwords, so the file
+  // keeps them; with one, they live only in the store.
+  const safe = credentialStore === undefined
+    ? entries
+    : entries.map(({ password: _password, ...rest }) => rest)
+  const json = JSON.stringify(safe)
   if (json === catalogSignature) return
   catalogSignature = json
   try {
@@ -124,22 +159,42 @@ function syncCatalog(entries) {
   }
 }
 
-/** Read the shared connections. */
-function readConnections() {
+/**
+ * Read the shared connections and merge their stored passwords. A catalog file
+ * an earlier version left with plaintext passwords is migrated on first read.
+ */
+async function readConnections() {
+  let fromFile = []
   try {
     const parsed = JSON.parse(fs.readFileSync(CONNECTIONS_PATH, 'utf8'))
     if (Array.isArray(parsed)) {
-      const entries = []
       for (const item of parsed) {
         const entry = normalizeCatalogEntry(item)
-        if (entry !== null) entries.push(entry)
+        if (entry !== null) fromFile.push(entry)
       }
-      return entries
     }
   } catch {
     // Missing or malformed: no shared connections yet.
   }
-  return []
+  const hasPlaintext = fromFile.some((entry) => typeof entry.password === 'string' && entry.password !== '')
+  if (credentialStore === undefined) {
+    // No credential store in this composition: keep the file as it is so a
+    // later composition that provides one can still migrate it.
+    return fromFile
+  }
+  const entries = await withPasswords(credentialStore, fromFile)
+  // Migrate plaintext passwords only once every one of them is confirmed
+  // present in the store.
+  if (hasPlaintext) {
+    const allStored = entries.every((entry, index) =>
+      fromFile[index].password === '' || entry.password === fromFile[index].password)
+    if (allStored) {
+      catalogSignature = null
+      syncCatalog(entries)
+      await syncPasswords(credentialStore, entries)
+    }
+  }
+  return entries
 }
 
 /** One connection shown to the model, without its password. */
@@ -171,8 +226,8 @@ function describeAll(entries) {
  * caller must name one (id, alias, host or logical database number).
  * @param {unknown} query
  */
-function resolveConnection(query) {
-  const entries = readConnections()
+async function resolveConnection(query) {
+  const entries = await readConnections()
   if (entries.length === 0) {
     throw new Error('还没有共享给 AI 的 Redis 连接：请在「Redis 浏览器」页保存连接并勾选「允许 AI 工具使用此连接」。')
   }
@@ -228,6 +283,12 @@ async function runOperation(body) {
   // handler mirrors the catalog and answers OK.
   if (action === 'catalog') return { ok: true }
   const config = normalizeConnection(body.connection)
+  // After a page reload the browser no longer holds the password; the
+  // credential store does. An explicit password in the request still wins.
+  if (config.password === '') {
+    const id = typeof body.connection?.id === 'string' ? body.connection.id : ''
+    config.password = await readPassword(credentialStore, id)
+  }
   return withClient(config, body.database, async (client, db) => {
     switch (action) {
       case 'ping':
@@ -372,7 +433,7 @@ const CONNECTIONS_TOOL = {
   parameters: { type: 'object', additionalProperties: false, properties: {} },
   output: TEXT_OUTPUT,
   async execute() {
-    return { connections: readConnections().map(publicConnection) }
+    return { connections: (await readConnections()).map(publicConnection) }
   },
 }
 
@@ -394,7 +455,7 @@ const SCAN_TOOL = {
   },
   output: TEXT_OUTPUT,
   async execute(args) {
-    const connection = resolveConnection(args.connection)
+    const connection = await resolveConnection(args.connection)
     const result = await withClient(connection, args.database, (client, db) =>
       scanKeys(client, { pattern: args.pattern, cursor: args.cursor, count: args.count, type: args.type })
         .then((value) => ({ ...value, database: String(db) })))
@@ -418,7 +479,6 @@ const GET_TOOL = {
   },
   output: TEXT_OUTPUT,
   async execute(args) {
-    const connection = resolveConnection(args.connection)
     const detail = await withClient(connection, args.database, async (client, db) =>
       ({ ...(await readKey(client, keyText(args.key))), database: String(db) }))
     return { connection: publicConnection(connection), ...detail }
@@ -428,7 +488,7 @@ const GET_TOOL = {
 /** Run one Redis command (read or write). */
 const COMMAND_TOOL = {
   name: 'redis_command',
-  description: 'Run one Redis command with arguments on a shared connection (for example SET, HSET, LPUSH, SADD, ZADD, DEL, EXPIRE, INCR) and return its reply. Data-changing commands take effect immediately. Commands that manage the connection or server (SUBSCRIBE, MONITOR, SELECT, CONFIG, MULTI/EXEC, SHUTDOWN and similar) are refused; use the database argument instead of SELECT.',
+  description: 'Run one Redis command with arguments on a shared connection and return its reply. By default a connection is read-only and only read commands (GET, HGETALL, LRANGE, SCAN, TTL and similar) run; data-changing commands such as SET, HSET, DEL, EXPIRE or INCR are refused until the user marks the connection writable in the Redis browser page, after which they take effect immediately. Commands that manage the connection or server (SUBSCRIBE, MONITOR, SELECT, CONFIG, MULTI/EXEC, SHUTDOWN and similar) are always refused; use the database argument instead of SELECT.',
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -446,11 +506,17 @@ const COMMAND_TOOL = {
   },
   output: TEXT_OUTPUT,
   async execute(args) {
-    const connection = resolveConnection(args.connection)
+    const connection = await resolveConnection(args.connection)
     const command = requireText(args.command, 'command')
     if (/\s/.test(command)) throw new Error('command must be a single Redis command name')
     if (BLOCKED_COMMANDS.has(command.toLowerCase())) {
       throw new Error(`command ${command.toUpperCase()} is not available through redis_command`)
+    }
+    if (connection.writable !== true && !isReadOnlyCommand(command)) {
+      throw new Error(
+        `连接「${connection.name}」当前为只读：redis_command 只允许读取类命令。`
+        + '如需写入，请在「Redis 浏览器」页把该连接设为允许写入后再试。',
+      )
     }
     const rawArgs = Array.isArray(args.args) ? args.args : []
     if (rawArgs.length > 200) throw new Error('too many command arguments')
@@ -472,6 +538,8 @@ const COMMAND_TOOL = {
  * @param {import('@deepseek-ai/cordis').Context} ctx
  */
 export function apply(ctx) {
+  // `credentials` is declared in `inject`, so the service is present here.
+  credentialStore = ctx.credentials
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: ROUTE_PATH,
@@ -493,7 +561,11 @@ export function apply(ctx) {
         const result = await runOperation(body)
         // Every page request carries the shared catalog, so the model tools see
         // exactly what the page currently shares, including deletions.
-        if (Array.isArray(body.catalog)) syncCatalog(normalizeCatalog(body.catalog))
+        if (Array.isArray(body.catalog)) {
+          const entries = normalizeCatalog(body.catalog)
+          syncCatalog(entries)
+          await syncPasswords(credentialStore, entries)
+        }
         send(response, 200, result)
       } catch (error) {
         // A refused connection, a server error, or a denied command is a
