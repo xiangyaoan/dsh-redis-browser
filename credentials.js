@@ -62,22 +62,33 @@ export async function withPasswords(credentials, entries) {
 }
 
 /**
- * Persist every password in the entries and remove records for connections
+ * Persist every password the page sent and remove records for connections
  * that no longer exist.
+ *
+ * An entry whose `password` is empty is treated as "the page did not send
+ * one" rather than "the user cleared it": after a reload the browser holds no
+ * password in memory, and deleting the record on that signal is how saved
+ * passwords used to vanish on restart. A password is removed only when its
+ * connection disappears from the catalog, or when the page sends
+ * `password: null` to clear it explicitly.
  */
 export async function syncPasswords(credentials, entries) {
   if (credentials === undefined) return
   const passwords = new Map()
+  const cleared = new Set()
   for (const entry of entries) {
-    if (typeof entry.password === 'string' && entry.password !== '') passwords.set(entry.id, entry.password)
+    if (entry.password === null) cleared.add(entry.id)
+    else if (typeof entry.password === 'string' && entry.password !== '') passwords.set(entry.id, entry.password)
   }
   for (const [id, password] of passwords) await writePassword(credentials, id, password)
+  for (const id of cleared) await writePassword(credentials, id, '')
   try {
     const existing = await credentials.listRecords()
+    const live = new Set(entries.map((entry) => entry.id))
     for (const record of existing) {
       if (!String(record.key).startsWith(`${SCOPE}/`)) continue
       const id = String(record.key).slice(SCOPE.length + 1)
-      if (!passwords.has(id)) await credentials.deleteRecord(record.key).catch(() => {})
+      if (!live.has(id)) await credentials.deleteRecord(record.key).catch(() => {})
     }
   } catch {
     // Enumeration is optional; a store without it keeps orphan records.
